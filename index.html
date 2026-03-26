@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>3D Room Mobile</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #f0f0f0; touch-action: none; user-select: none; font-family: sans-serif; }
+        canvas { display: block; }
+        
+        /* Интерфейс управления */
+        #ui-hint {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            color: #333;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px white;
+        }
+
+        #joystick-zone {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            width: 100px;
+            height: 100px;
+            background: rgba(0, 0, 0, 0.1);
+            border: 2px solid rgba(0, 0, 0, 0.2);
+            border-radius: 50%;
+        }
+        #joystick-stick {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 40px;
+            height: 40px;
+            background: #333;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-hint">Левый джойстик — ходить, правая часть экрана — обзор</div>
+    <div id="joystick-zone"><div id="joystick-stick"></div></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { Octree } from 'three/addons/math/Octree.js';
+        import { Capsule } from 'three/addons/math/Capsule.js';
+
+        // --- ИНИЦИАЛИЗАЦИЯ ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb); // Небо за окном
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const worldOctree = new Octree();
+        const loader = new THREE.TextureLoader();
+
+        // --- ОСВЕЩЕНИЕ (СВЕТЛОЕ) ---
+        const ambient = new THREE.AmbientLight(0xffffff, 0.8);
+        scene.add(ambient);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+        sunLight.position.set(5, 10, 5);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+
+        // --- ПЕРСОНАЖИ (ВАШИ ФОТО) ---
+        const charPhotos = [
+            '1000389479.jpg',
+            '1000389480.jpg',
+            '1000389478.jpg',
+            '1000389477.jpg'
+        ];
+
+        function createPerson(imgUrl, x, z, rotation = 0) {
+            const group = new THREE.Group();
+            
+            // Тело (в повседневной одежде/цвете)
+            const body = new THREE.Mesh(
+                new THREE.CapsuleGeometry(0.3, 1, 4, 16),
+                new THREE.MeshStandardMaterial({ color: 0x3498db })
+            );
+            body.position.y = 0.8;
+            body.castShadow = true;
+            group.add(body);
+
+            // Голова с вашим фото
+            const head = new THREE.Mesh(
+                new THREE.BoxGeometry(0.5, 0.5, 0.45),
+                new THREE.MeshStandardMaterial({ map: loader.load(imgUrl) })
+            );
+            head.position.y = 1.6;
+            head.castShadow = true;
+            group.add(head);
+
+            group.position.set(x, 0, z);
+            group.rotation.y = rotation;
+            scene.add(group);
+            worldOctree.fromGraphNode(group);
+        }
+
+        // Расставляем людей в комнате
+        createPerson(charPhotos[0], -2, -2, 0.5);
+        createPerson(charPhotos[1], 2, -2, -0.5);
+        createPerson(charPhotos[2], -2, 2, 2.5);
+        createPerson(charPhotos[3], 2, 2, -2.5);
+
+        // --- КОМНАТА ---
+        // Стены
+        const room = new THREE.Mesh(
+            new THREE.BoxGeometry(10, 4, 10),
+            new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.BackSide })
+        );
+        room.position.y = 2;
+        room.receiveShadow = true;
+        scene.add(room);
+        worldOctree.fromGraphNode(room);
+
+        // Окно
+        const windowMesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(3, 2),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.3 })
+        );
+        windowMesh.position.set(0, 2, -4.99);
+        scene.add(windowMesh);
+
+        // Дверь
+        const door = new THREE.Mesh(
+            new THREE.PlaneGeometry(1.2, 2.5),
+            new THREE.MeshStandardMaterial({ color: 0x8b4513 })
+        );
+        door.position.set(-4.99, 1.25, 0);
+        door.rotation.y = Math.PI / 2;
+        scene.add(door);
+
+        // --- УПРАВЛЕНИЕ ---
+        const playerCollider = new Capsule(new THREE.Vector3(0, 0.35, 0), new THREE.Vector3(0, 1.65, 0), 0.35);
+        const playerVelocity = new THREE.Vector3();
+        let joyInput = { x: 0, y: 0 }, joyActive = false;
+        const jZone = document.getElementById('joystick-zone'), jStick = document.getElementById('joystick-stick');
+
+        jZone.addEventListener('touchstart', (e) => { joyActive = true; handleJoy(e); });
+        jZone.addEventListener('touchmove', (e) => { e.preventDefault(); handleJoy(e); });
+        jZone.addEventListener('touchend', () => { joyActive = false; jStick.style.transform = 'translate(-50%, -50%)'; joyInput = {x:0, y:0}; });
+
+        function handleJoy(e) {
+            const r = jZone.getBoundingClientRect();
+            const t = e.touches[0];
+            let dx = t.clientX - (r.left + r.width/2), dy = t.clientY - (r.top + r.height/2);
+            const d = Math.min(Math.sqrt(dx*dx + dy*dy), 50);
+            const a = Math.atan2(dy, dx);
+            jStick.style.transform = `translate(calc(-50% + ${Math.cos(a)*d}px), calc(-50% + ${Math.sin(a)*d}px))`;
+            joyInput = { x: Math.cos(a)*(d/50), y: -Math.sin(a)*(d/50) };
+        }
+
+        let lon = 0, lat = 0, isTurning = false, pX, pY;
+        window.addEventListener('touchstart', (e) => { if(e.touches[0].clientX > window.innerWidth/2) { isTurning = true; pX = e.touches[0].pageX; pY = e.touches[0].pageY; } });
+        window.addEventListener('touchmove', (e) => { if(!isTurning) return; const t = e.touches[0]; lon -= (t.pageX - pX)*0.3; lat -= (t.pageY - pY)*0.3; lat = Math.max(-85, Math.min(85, lat)); pX = t.pageX; pY = t.pageY; });
+        window.addEventListener('touchend', () => isTurning = false);
+
+        // --- ЦИКЛ ---
+        const clock = new THREE.Clock();
+        function loop() {
+            const dt = Math.min(0.05, clock.getDelta());
+            
+            camera.lookAt(new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90-lat), THREE.MathUtils.degToRad(lon-90)).add(camera.position));
+
+            if(joyActive) {
+                const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+                const side = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
+                playerVelocity.addScaledVector(dir, joyInput.y * 12 * dt);
+                playerVelocity.addScaledVector(side, joyInput.x * 12 * dt);
+            }
+
+            playerVelocity.addScaledVector(playerVelocity, Math.exp(-4 * dt) - 1);
+            playerCollider.translate(playerVelocity.clone().multiplyScalar(dt));
+            const res = worldOctree.capsuleIntersect(playerCollider);
+            if(res) { playerCollider.translate(res.normal.multiplyScalar(res.depth)); playerVelocity.set(0,0,0); }
+            camera.position.copy(playerCollider.end);
+
+            renderer.render(scene, camera);
+            requestAnimationFrame(loop);
+        }
+        loop();
+
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    </script>
+</body>
+</html>
